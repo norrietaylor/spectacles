@@ -22,6 +22,9 @@
 # inside one review thread are capped at 50; the REST review-comment export
 # still carries every body.
 #
+# The out-dir must be absent or empty. The export fails when the workflow-run
+# index reaches GitHub's 1,000-result limit on filtered searches.
+#
 # A failed fetch of required evidence aborts the export. Only the optional
 # extras (labels, per-run jobs and artifacts, repository variables) are
 # written as empty on failure.
@@ -37,6 +40,10 @@ WINDOW_FROM="${WINDOW_FROM:-2026-06-01}"
 OWNER="${REPO%%/*}"
 NAME="${REPO##*/}"
 
+if [ -d "$OUT" ] && [ -n "$(ls -A "$OUT")" ]; then
+  echo "refusing: $OUT is not empty; pass a new out-dir or remove it first" >&2
+  exit 1
+fi
 mkdir -p "$OUT/issues" "$OUT/prs" "$OUT/runs" "$OUT/graphql"
 
 api() { gh api -H "Accept: application/vnd.github+json" "$@"; }
@@ -153,6 +160,11 @@ api --paginate -X GET "repos/$REPO/actions/runs" \
   -f created=">=$WINDOW_FROM" -F per_page=100 \
   --jq '.workflow_runs[] | {id,name,event,status,conclusion,head_branch,head_sha,run_started_at,updated_at,html_url}' \
   > "$OUT/runs/index.jsonl" || { note "failed: workflow-run index"; exit 1; }
+# A filtered workflow-run search returns at most 1,000 results.
+if [ "$(wc -l < "$OUT/runs/index.jsonl")" -ge 1000 ]; then
+  note "failed: the workflow-run index reached GitHub's 1,000-result limit; set a later WINDOW_FROM"
+  exit 1
+fi
 
 # ---- 5. optional: per-run jobs + agent artifacts ----------------------------
 if [ "$ARTIFACTS" = "--artifacts" ]; then
