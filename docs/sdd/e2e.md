@@ -14,7 +14,7 @@ on a schedule. See [#89](https://github.com/norrietaylor/spectacles/issues/89).
    spectacles ref under test. The staging wrappers call the hosted locks via
    `uses: …@<ref>`, so the staging run exercises the PR's code — no lock push.
 3. It seeds a synthetic tracking issue from
-   `tests/fixtures/e2e/<scenario>/issue.md` (≤ 50 tokens to bound cost), with
+   `tests/fixtures/e2e/<scenario>/issue.md` (a few sentences, to bound cost), with
    the labels declared in that scenario's `expectations.yml`.
 4. It polls the tracking issue's `sdd:*` label until a terminal state
    (`sdd:done`, `needs-human`, or timeout — default 30 min).
@@ -58,7 +58,7 @@ Each scenario is one directory under `tests/fixtures/e2e/`:
 
 ```text
 tests/fixtures/e2e/<scenario>/
-  issue.md           # the synthetic feature body (≤ 50 tokens)
+  issue.md           # the synthetic feature body (a few sentences)
   expectations.yml   # the assertion contract
 ```
 
@@ -70,7 +70,7 @@ tests/fixtures/e2e/<scenario>/
 | `terminal_label` | Required final `sdd:*` label (`null` = none, e.g. needs-human). |
 | `require_label` | A label that must be present at terminal state. |
 | `forbid_labels` | Labels that must be absent at terminal state. |
-| `artifacts` | Globs; each must match ≥ 1 file on the staging default branch. |
+| `artifacts` | Globs; each must match ≥ 1 file changed by a pull request opened since the seed. |
 | `prs.opened_min` | Minimum PRs opened since the seed. |
 | `prs.all_merged` | Every such PR must be merged. |
 
