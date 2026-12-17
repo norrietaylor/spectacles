@@ -1,6 +1,7 @@
 ---
 version: v1-draft
 status: unratified
+content_hash: sha256:61dd72e71c986cd6a16a48f0636326531cbdeb4e891dc00c8861e39e3f6b63f9
 ---
 
 # Run-evaluation scoring rubric

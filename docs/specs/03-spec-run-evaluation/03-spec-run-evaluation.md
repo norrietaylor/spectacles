@@ -264,7 +264,8 @@ the judge.
   item ids, scales, or machine-check classes requires a version bump; the
   lint (`test-eval-rubric.py`) asserts id stability, scale anchoring
   (every scale point cites an evidence source), and version-bump-on-change
-  (hash recorded in the file).
+  (`content_hash:` in the frontmatter, the SHA-256 of the file text after the
+  closing frontmatter delimiter).
 - **R2.3**: A rubric version shall take effect only after **ratification**:
   a write-access `/ratify-rubric <version>` comment on the roll-up issue (or
   the spectacles-side PR approval when the rubric changes in-repo), recorded
@@ -471,8 +472,9 @@ is the actor's decision under its own spec).
 
 ## Security Considerations
 
-- The collector runs on an App token with write access only to issues; it
-  edits only content carrying its own sentinel. Prompt-injection surface:
+- The collector runs on an App token holding `issues: write`,
+  `pull-requests: read`, `actions: read`, `checks: read` and `contents: read`
+  (R1.8) and nothing more; it edits only content carrying its own sentinel. Prompt-injection surface:
   issue/PR text flows into scorecards — the collector treats all body text
   as data (no command interpretation beyond the token-strict `/eval` gate,
   which checks actor write access via the repository-permission API, not
