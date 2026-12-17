@@ -18,8 +18,13 @@
 #
 #   WINDOW_FROM=2026-06-01 overrides the workflow-run window start.
 #
-# GraphQL comment/thread queries fetch the first 100 nodes per item; for the
-# rare item with more, the REST exports still contain every comment body.
+# GraphQL issue/PR comments and review threads are paged in full. Comments
+# inside one review thread are capped at 50; the REST review-comment export
+# still carries every body.
+#
+# A failed fetch of required evidence aborts the export. Only the optional
+# extras (labels, per-run jobs and artifacts, repository variables) are
+# written as empty on failure.
 
 set -euo pipefail
 
@@ -37,28 +42,33 @@ mkdir -p "$OUT/issues" "$OUT/prs" "$OUT/runs" "$OUT/graphql"
 api() { gh api -H "Accept: application/vnd.github+json" "$@"; }
 note() { printf '>> %s\n' "$*" >&2; }
 
-fetch_json() { # fetch_json <path> <outfile> ; writes [] on failure
+fetch_json() { # fetch_json <path> <outfile> ; exits on failure
+  api --paginate "$1" > "$2" || { note "failed: $1"; exit 1; }
+}
+
+fetch_optional() { # fetch_optional <path> <outfile> ; writes [] on failure
   if ! api --paginate "$1" > "$2" 2>/dev/null; then echo '[]' > "$2"; fi
 }
 
-numbers_in() { jq -r '.[].number' "$1" 2>/dev/null || true; }
+numbers_in() { jq -r '.[].number' "$1"; }
 
-# ---- 1. tracking issue + two-level sub-issue tree -------------------------
+# ---- 1. tracking issue + full sub-issue tree ------------------------------
 note "tracking issue #$TRACKER and sub-issue tree"
 api "repos/$REPO/issues/$TRACKER" > "$OUT/issues/$TRACKER.json"
-fetch_json "repos/$REPO/issues/$TRACKER/sub_issues" "$OUT/issues/$TRACKER.sub_issues.json"
 
 : > "$OUT/.issuelist"
-echo "$TRACKER" >> "$OUT/.issuelist"
-while IFS= read -r unit; do
-  [ -n "$unit" ] || continue
-  echo "$unit" >> "$OUT/.issuelist"
-  fetch_json "repos/$REPO/issues/$unit/sub_issues" "$OUT/issues/$unit.sub_issues.json"
-  while IFS= read -r task; do
-    [ -n "$task" ] || continue
-    echo "$task" >> "$OUT/.issuelist"
-  done <<< "$(numbers_in "$OUT/issues/$unit.sub_issues.json")"
-done <<< "$(numbers_in "$OUT/issues/$TRACKER.sub_issues.json")"
+queue=("$TRACKER")
+while [ "${#queue[@]}" -gt 0 ]; do
+  cur="${queue[0]}"
+  queue=("${queue[@]:1}")
+  if grep -qx "$cur" "$OUT/.issuelist"; then continue; fi
+  echo "$cur" >> "$OUT/.issuelist"
+  fetch_json "repos/$REPO/issues/$cur/sub_issues" "$OUT/issues/$cur.sub_issues.json"
+  while IFS= read -r child; do
+    [ -n "$child" ] || continue
+    queue+=("$child")
+  done <<< "$(numbers_in "$OUT/issues/$cur.sub_issues.json")"
+done
 sort -un "$OUT/.issuelist" -o "$OUT/.issuelist"
 
 while IFS= read -r n; do
@@ -71,7 +81,7 @@ done < "$OUT/.issuelist"
 
 # ---- 2. pull requests ------------------------------------------------------
 note "pull-request index"
-gh pr list --repo "$REPO" --state all --limit 300 \
+gh pr list --repo "$REPO" --state all --limit 100000 \
   --json number,title,headRefName,baseRefName,state,createdAt,closedAt,mergedAt,additions,deletions,changedFiles,author,labels,url \
   > "$OUT/prs/index.json"
 
@@ -92,40 +102,57 @@ while IFS= read -r n; do
   fetch_json "repos/$REPO/pulls/$n/files" "$OUT/prs/$n.files.json"
   fetch_json "repos/$REPO/pulls/$n/commits" "$OUT/prs/$n.commits.json"
   api "repos/$REPO/pulls/$n" -H "Accept: application/vnd.github.v3.diff" \
-    > "$OUT/prs/$n.diff" 2>/dev/null || true
+    > "$OUT/prs/$n.diff" || { note "failed: PR #$n diff"; exit 1; }
 done < "$OUT/.prlist"
 
 # ---- 3. minimized flags + review threads (GraphQL; REST omits both) --------
-# shellcheck disable=SC2016  # $owner/$name/$num are GraphQL variables, not shell
-GQL='query($owner:String!,$name:String!,$num:Int!){
+# Each query pages exactly one connection with `--paginate`.
+# shellcheck disable=SC2016  # $owner/$name/$num/$endCursor are GraphQL variables, not shell
+GQL_COMMENTS='query($owner:String!,$name:String!,$num:Int!,$endCursor:String){
   repository(owner:$owner,name:$name){
     issueOrPullRequest(number:$num){
       __typename
-      ... on Issue { comments(first:100){nodes{
-        databaseId isMinimized minimizedReason createdAt author{login}}}}
-      ... on PullRequest {
-        comments(first:100){nodes{
-          databaseId isMinimized minimizedReason createdAt author{login}}}
-        reviewThreads(first:100){nodes{
-          isResolved isOutdated path
-          comments(first:50){nodes{databaseId isMinimized author{login}}}}}
-      }
+      ... on Issue { comments(first:100,after:$endCursor){
+        pageInfo{hasNextPage endCursor}
+        nodes{databaseId isMinimized minimizedReason createdAt author{login}}}}
+      ... on PullRequest { comments(first:100,after:$endCursor){
+        pageInfo{hasNextPage endCursor}
+        nodes{databaseId isMinimized minimizedReason createdAt author{login}}}}
     }
   }
 }'
+# shellcheck disable=SC2016
+GQL_THREADS='query($owner:String!,$name:String!,$num:Int!,$endCursor:String){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$num){
+      reviewThreads(first:100,after:$endCursor){
+        pageInfo{hasNextPage endCursor}
+        nodes{isResolved isOutdated path
+          comments(first:50){nodes{databaseId isMinimized author{login}}}}}
+    }
+  }
+}'
+gql() { # gql <query> <number> <outfile>
+  gh api graphql --paginate -f query="$1" -F owner="$OWNER" -F name="$NAME" -F num="$2" \
+    > "$3" || { note "failed: GraphQL for #$2"; exit 1; }
+}
 sort -un "$OUT/.issuelist" "$OUT/.prlist" | while IFS= read -r n; do
   [ -n "$n" ] || continue
   note "GraphQL flags for #$n"
-  gh api graphql -f query="$GQL" -F owner="$OWNER" -F name="$NAME" -F num="$n" \
-    > "$OUT/graphql/$n.json" 2>/dev/null || echo '{}' > "$OUT/graphql/$n.json"
+  gql "$GQL_COMMENTS" "$n" "$OUT/graphql/$n.comments.json"
 done
+while IFS= read -r n; do
+  [ -n "$n" ] || continue
+  note "GraphQL review threads for PR #$n"
+  gql "$GQL_THREADS" "$n" "$OUT/graphql/$n.threads.json"
+done < "$OUT/.prlist"
 
 # ---- 4. workflow runs in the window ----------------------------------------
 note "workflow runs since $WINDOW_FROM"
 api --paginate -X GET "repos/$REPO/actions/runs" \
   -f created=">=$WINDOW_FROM" -F per_page=100 \
   --jq '.workflow_runs[] | {id,name,event,status,conclusion,head_branch,head_sha,run_started_at,updated_at,html_url}' \
-  > "$OUT/runs/index.jsonl" || : > "$OUT/runs/index.jsonl"
+  > "$OUT/runs/index.jsonl" || { note "failed: workflow-run index"; exit 1; }
 
 # ---- 5. optional: per-run jobs + agent artifacts ----------------------------
 if [ "$ARTIFACTS" = "--artifacts" ]; then
@@ -134,8 +161,8 @@ if [ "$ARTIFACTS" = "--artifacts" ]; then
   while IFS= read -r rid; do
     [ -n "$rid" ] || continue
     note "run $rid: jobs + artifacts"
-    fetch_json "repos/$REPO/actions/runs/$rid/jobs" "$OUT/runs/$rid.jobs.json"
-    fetch_json "repos/$REPO/actions/runs/$rid/artifacts" "$OUT/runs/$rid.artifacts.json"
+    fetch_optional "repos/$REPO/actions/runs/$rid/jobs" "$OUT/runs/$rid.jobs.json"
+    fetch_optional "repos/$REPO/actions/runs/$rid/artifacts" "$OUT/runs/$rid.artifacts.json"
     while IFS=$'\t' read -r aid aname; do
       [ -n "$aid" ] || continue
       note "  artifact $aname"
@@ -146,7 +173,7 @@ if [ "$ARTIFACTS" = "--artifacts" ]; then
 fi
 
 # ---- 6. repo labels (variables need admin; ignore failures) -----------------
-fetch_json "repos/$REPO/labels" "$OUT/labels.json"
+fetch_optional "repos/$REPO/labels" "$OUT/labels.json"
 gh variable list --repo "$REPO" > "$OUT/variables.txt" 2>/dev/null || true
 
 tar -czf "$OUT.tar.gz" "$OUT"

@@ -103,6 +103,15 @@ snapshot condition produces exactly the mapped action plus a ledger line.
   "bound-suppressed" ledger note. Fails before this unit.
 - Test: seeded recurrence fingerprint → exactly one framework issue with the
   fingerprint marker; re-run → no duplicate. Fails before this unit.
+- Test: seeded `needs-human` item whose recorded cause is false against
+  current state → exactly one comment naming the stale cause and no label
+  change; a human comment newer than the snapshot → no action. Fails before
+  this unit.
+- Test: seeded integrity tripwire on an open PR → exactly one
+  request-changes review; re-run → no second review. Fails before this unit.
+- Test: seeded judge `merged-unnoticed` incident → exactly one framework
+  issue and one comment on the incident; re-run → no duplicate. Fails before
+  this unit.
 
 ## Non-Goals
 
