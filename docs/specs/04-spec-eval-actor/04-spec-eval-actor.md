@@ -108,9 +108,11 @@ snapshot condition produces exactly the mapped action plus a ledger line.
   change; a human comment newer than the snapshot → no action. Fails before
   this unit.
 - Test: seeded integrity tripwire on an open PR → exactly one
-  request-changes review; re-run → no second review. Fails before this unit.
+  request-changes-style comment quoting the scan, plus `needs-human` with a
+  hand-off comment, and no blocking review; re-run on the same head sha → no
+  second comment. Fails before this unit.
 - Test: seeded judge `merged-unnoticed` incident → exactly one framework
-  issue and one comment on the incident; re-run → no duplicate. Fails before
+  issue and one comment on the merged PR; re-run → no duplicate. Fails before
   this unit.
 
 ## Non-Goals
