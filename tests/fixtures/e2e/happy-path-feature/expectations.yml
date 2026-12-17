@@ -16,9 +16,9 @@ seed_labels:
 # full-path flow ends at sdd:done.
 terminal_label: sdd:done
 
-# Glob patterns; each must match at least one file on the staging repo's
-# default branch after the implementation PR merges. The spec phase writes a
-# spec doc; this scenario does not require an ADR.
+# Glob patterns; each must match at least one file changed by a pull request
+# opened on the staging repo since the seed. The spec phase writes a spec doc;
+# this scenario does not require an ADR.
 artifacts:
   - "docs/specs/**/*.md"
 
