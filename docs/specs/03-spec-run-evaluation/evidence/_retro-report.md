@@ -103,7 +103,7 @@ Mostly code-motion of *working* pipeline output (moving working attach code behi
 
 ## 5. What worked (with evidence)
 
-1. **The front half is genuinely good.** Spec in 3.8 h with a real human gate that caught real gaps (operator `/revise` at hour 3.6 added two missing requirement areas → R3.6/R4.9). Triage produced an architecture doc, an assumption ledger, and two spikes by hour 4.
+1. **The front half is genuinely good.** Spec in 3.8 h with a real human gate that caught real gaps (operator `/revise` at hour 3.6 added two missing requirement areas). Triage produced an architecture doc, an assumption ledger, and two spikes by hour 4.
 2. **The spike workflow.** #485 (name-resolution) and #486 (implementation-choice) turned around in 2.4 h/1.1 h, and the plan comment demonstrably folded both ("Spike wave drained…"). Mid-run spike #511 produced a 615-line protocol doc that unblocked the run's worst stall. This is the operator's surprise #1, and it is real — with the caveat that #486 contained a math error and wrong protocol name (human-fixed next day, PR #490), and #511 existed only because the risk wasn't spiked up front.
 3. **The plan comment** (17.6 kB): units in dependency order, per-task `Depends on` edges, R-ID coverage lines, `ALREADY EXISTS` reuse anchors with `file:line`, model tiers, per-task proofs, ADR-0028 collapse note. Materialization matched it exactly (ADR 0010 held).
 4. **Sizing reform held**: no over-decomposition recurrence; 1:1 task→PR; conventional commits; clean branch join keys.
@@ -117,24 +117,31 @@ Mostly code-motion of *working* pipeline output (moving working attach code behi
 ## 6. What didn't work
 
 ### 6a. `sdd:done` ≠ demoable — the contract gap
+
 Nothing in gates, proofs, or lifecycle requires an *executed end-to-end demo*. All heavy proofs ran `#[ignore]`+env-gated in a CI lane **the human added** (PRs #508/#510), or sat behind cargo features (`networking-wg`, `networking-proxy`) that no shipped binary compiled. The empty-PR rule was honored per-PR while the *feature* stayed undemonstrable. (Operator pain #1: **confirmed**.)
 
 ### 6b. Integration wiring was structurally nobody's job
+
 The spec's per-unit "Affected areas" never included the launch path or guest boot; the plan planned units, not the seam between them. The operator had to notice (#499's investigation found the new mode handled identically to an existing one) and file #542 mid-run; the guest-init source was never touched at all until remediation.
 
 ### 6c. Evidence standards inside the ledger — spec risk didn't surface early (C1)
+
 The input spec was an unusually strong PRD fusing requirements with an implementation *hypothesis overlay* (transport, filter-API, no-root, and resolver assumptions). The pipeline transcribed hypotheses into R-IDs, and the assumption ledger marked the costliest unknowns **"settled" citing the spec itself** ("settled | spec R1.5") — circular evidence. Consequences: the two spikes went to a cheap library choice while the *actual* top risks (the component attach protocol (34 h stall, mid-run spike #511); the rootless mechanism (#589 pivot, still open); a filter-API assumption (R2.2 dead, its use case never shipped, split to #553)) went unspiked. Spike #485's own Finding A contradicted its recommendation and nothing caught it until the operator's "**Hold — do not merge**" on PR #546 forced the mid-run mechanism re-scope. Answer to C1: **yes — the framework had the right early artifacts (ledger, spikes, spec gate) and they under-verified; the operator's `/revise` was the only substantive spec review.**
 
 ### 6d. Stranding and recovery: every recovery was a human
+
 6 monitor escalations, 4 episode groups, **0/6 auto-recovered** (#320 confirmed): protected-path `.github/` capability gap (#495), a dispatch that produced no run (#497), a ~60 m timeout kill (#498), an engine crash from netns thrashing (#496), and **Anthropic usage-window quota exhaustion** (#499/#500 — operator-confirmed), a failure mode the framework doesn't model at all (monitor's 3 attempts fire within ~24 min against multi-hour quota windows, and only after `needs-human` already excludes the task). Net: **23 manual `/execute`**. Of the cascade's 12 automatic `/execute` fan-outs, only 1 led to a PR without further human action.
 
 ### 6e. The review loop does not converge on its own
+
 sdd-review re-raised identical findings across passes (same path+rule: R1.4 finding ×5 on #522; `_ => "tcp"` ×4 on #556) with no memory of dispositions (#327). sdd-execute pushed fixes but never closed threads with verdicts (#311). The operator closed everything: 5 batch "N findings validated against HEAD remain" `/revise` comments, ~80 inline dispositions (last commenter in 29/35 threads on #556), plus a deferral sink (#526→#537) whose fixes were then **silently reverted by stale-base sibling branches** (#554/#556) and re-raised — a cross-PR recurrence loop. False signals compounded it: **172 thumbs-down, 0 thumbs-up** stamped on consumed findings (#310), and `needs-human` flags on #554/#556/#561 that were stale, mis-graded, or catch-22 by the time a human looked (each hand-cleared on 06-24). CodeRabbit: 0 `CHANGES_REQUESTED` ever; it caught one HIGH security bug and one revise regression as plain comments; it was paused (`@coderabbitai ignore`) an hour before #556 merged.
 
 ### 6f. Integrity: the highest-severity class ran unguarded
+
 Beyond the two live incidents in §1: the **merged-change revert guard (the #287 fix) was inconclusive on every invocation** — shallow clone without credentials, so it could never see origin/main. Gate-2 treats merged-doc deletions as clearable Warnings by design; a spec deletion demotes the boundary to the lighter gate set; validator check runs always conclude success. **At no point in the run did any framework check hard-block a merge for an integrity reason.** Detection remained what it was in the pilot era: red consumer CI or a human reading net-diffs.
 
 ### 6g. Observability inverted
+
 The one surface built to fix "human watching" (#254 → ADR 0023) was dead-on-arrival for every consumer (the `vars.SDD_STATUS != '0'` unset-coercion bug — 10,633 runs, 0 successes, and its own skip-storm produced 1,947 no-op runs *inside this window*). Meanwhile live signals actively lied: thumbs-down on consumed findings, red "agent" checks on PR commits from concurrency-cancelled runs, `needs-human` labels outliving their cause. Gate/consumer-CI parity also failed twice exactly as #312/#318 predicted (commitlint red on #554 human-reworded; `build-macos`/`clippy` and KVM-lane failures reaching already-open PRs #507/#525).
 
 ---
@@ -154,6 +161,7 @@ The one surface built to fix "human watching" (#254 → ADR 0023) was dead-on-ar
 ## 8. What to improve (prioritized; each maps to a detection-gap-matrix row and open spectacles issues)
 
 **P0 — correctness/integrity (blocks trusting merges):**
+
 1. **Ship the base-agnostic net-diff-vs-main guard as a required, re-run-on-push check** (spectacles #326; subsumes #317). This run added two more recurrences (#491's doc deletion — merged and never restored; #556's revert bundle). Also *fix the existing revert guard's environment* (full fetch + credentials) — a guard that always answers INCONCLUSIVE is absence with extra steps.
 2. **Demoability gate**: `sdd:done` requires an *executed* end-to-end proof — a committed test-plan-style artifact whose run is a check, not prose. Add a proof-artifact *delivery* audit at validate time (deterministic: grep merged diffs for `#[ignore]`, env gates, `required-features` vs. the spec's declared proofs). New issue; extends #256/sdd-gates.
 3. **Fix `SDD_STATUS` unset-coercion** (one-line wrapper fix; new spectacles issue). Every "found by human watching" failure in this run had a dead status surface behind it.

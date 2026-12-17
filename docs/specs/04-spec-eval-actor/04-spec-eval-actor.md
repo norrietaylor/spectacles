@@ -78,6 +78,7 @@ snapshot condition produces exactly the mapped action plus a ledger line.
   predicate form.
 - **R1.2**: v1 action table (exhaustive; anything not listed is out of
   scope):
+
   | Snapshot condition | Action | Bound |
   |---|---|---|
   | Stranded task, cause class retriable (quota window elapsed, timeout kill) | one `/dispatch` nudge comment on the tracker | ≤1 per task per 6 h, ≤3 total per task, then hand-off comment + `needs-human` |
@@ -85,6 +86,7 @@ snapshot condition produces exactly the mapped action plus a ledger line.
   | Recurrence fingerprint matching a closed framework issue | open one issue on the framework repository, evidence per `shared/rigor.md`, deduped by fingerprint marker | one issue per fingerprint, ever |
   | Integrity tripwire (net-diff deletion/revert of main-advanced files) on an open PR | request-changes-style comment on the PR quoting the scan; apply `needs-human` with hand-off comment | once per head sha |
   | Judge post-mortem `merged-unnoticed` integrity incident | open one framework issue + comment on the merged PR | once per incident |
+
 - **R1.3**: Every action shall be recorded as one ledger line (timestamp,
   condition, action, target) in a dedicated section of the roll-up issue.
 - **R1.4**: The actor shall never: merge, close, or block a PR; edit
