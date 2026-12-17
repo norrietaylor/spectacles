@@ -58,7 +58,7 @@ jobs:
       checks: read
     steps:
       - name: Check out spectacles (fixtures + scripts)
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
 
@@ -93,15 +93,17 @@ jobs:
 
           # The staging repo is mutated with a write/admin App token, so it
           # must be owner/name, in this owner's account, and not this repo.
+          # GitHub names ignore case, so compare them in lower case.
           case "$STAGING_REPO" in
             */*/*|/*|*/) stop "SPECTACLES_E2E_STAGING_REPO must be <owner>/<name>." ;;
             */*) : ;;
             *) stop "SPECTACLES_E2E_STAGING_REPO must be <owner>/<name>." ;;
           esac
-          if [ "${STAGING_REPO%%/*}" != "$REPO_OWNER" ]; then
+          staging_lc="${STAGING_REPO,,}"
+          if [ "${staging_lc%%/*}" != "${REPO_OWNER,,}" ]; then
             stop "SPECTACLES_E2E_STAGING_REPO is outside the $REPO_OWNER account."
           fi
-          if [ "$STAGING_REPO" = "$REPO" ]; then
+          if [ "$staging_lc" = "${REPO,,}" ]; then
             stop "SPECTACLES_E2E_STAGING_REPO must not be this repository."
           fi
 
