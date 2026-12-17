@@ -11,7 +11,9 @@ resulting state through the GitHub API and checks it against the scenario's
                       terminal lifecycle label is required, e.g. needs-human).
   - `require_label`   the tracking issue carries this label (e.g. needs-human).
   - `forbid_labels`   none of these labels are present on the tracking issue.
-  - `artifacts`       each glob matches at least one file on the default branch.
+  - `artifacts`       each glob matches at least one file changed by a pull
+                      request opened since `--since` (the default-branch tree
+                      when `--since` is absent).
   - `prs.opened_min`  at least N pull requests were opened since `--since`.
   - `prs.all_merged`  every such pull request is merged.
 
@@ -93,26 +95,7 @@ def check_labels(issue: dict, expect: dict, fail) -> None:
             fail(f"forbid_labels: {forbidden!r} is present on the tracking issue")
 
 
-def check_artifacts(repo: str, expect: dict, fail) -> None:
-    globs = expect.get("artifacts") or []
-    if not globs:
-        return
-    meta = gh_api(f"repos/{repo}")
-    branch = meta["default_branch"]
-    tree = gh_api(f"repos/{repo}/git/trees/{branch}?recursive=1")
-    if tree.get("truncated"):
-        fail("artifacts: default-branch tree was truncated; cannot assert reliably")
-    paths = [e["path"] for e in tree.get("tree", []) if e.get("type") == "blob"]
-    for pattern in globs:
-        rx = glob_to_regex(pattern)
-        if not any(rx.match(p) for p in paths):
-            fail(f"artifacts: no file on {branch} matches {pattern!r}")
-
-
-def check_prs(repo: str, expect: dict, since: str | None, fail) -> None:
-    pr_expect = expect.get("prs") or {}
-    if not pr_expect:
-        return
+def list_pulls(repo: str, since: str | None) -> list[dict]:
     pulls = gh_api(f"repos/{repo}/pulls?state=all&per_page=100", paginate=True)
     # --slurp yields a list of pages (each a list); flatten. Without pagination
     # gh returns a single list.
@@ -120,6 +103,40 @@ def check_prs(repo: str, expect: dict, since: str | None, fail) -> None:
         pulls = [pr for page in pulls for pr in page]
     if since:
         pulls = [pr for pr in pulls if pr["created_at"] >= since]
+    return pulls
+
+
+def check_artifacts(repo: str, expect: dict, since: str | None, fail) -> None:
+    globs = expect.get("artifacts") or []
+    if not globs:
+        return
+    if since:
+        # Files left by earlier runs on the default branch must not satisfy
+        # this run's assertions, so only this run's pull requests count.
+        where = f"changed by a pull request opened since {since}"
+        paths = []
+        for pr in list_pulls(repo, since):
+            files = gh_api(f"repos/{repo}/pulls/{pr['number']}/files?per_page=100", paginate=True)
+            paths += [f["filename"] for page in files for f in page]
+    else:
+        meta = gh_api(f"repos/{repo}")
+        branch = meta["default_branch"]
+        where = f"on {branch}"
+        tree = gh_api(f"repos/{repo}/git/trees/{branch}?recursive=1")
+        if tree.get("truncated"):
+            fail("artifacts: default-branch tree was truncated; cannot assert reliably")
+        paths = [e["path"] for e in tree.get("tree", []) if e.get("type") == "blob"]
+    for pattern in globs:
+        rx = glob_to_regex(pattern)
+        if not any(rx.match(p) for p in paths):
+            fail(f"artifacts: no file {where} matches {pattern!r}")
+
+
+def check_prs(repo: str, expect: dict, since: str | None, fail) -> None:
+    pr_expect = expect.get("prs") or {}
+    if not pr_expect:
+        return
+    pulls = list_pulls(repo, since)
 
     opened_min = pr_expect.get("opened_min")
     if opened_min is not None and len(pulls) < opened_min:
@@ -154,7 +171,7 @@ def main() -> int:
     try:
         issue = gh_api(f"repos/{args.repo}/issues/{args.issue}")
         check_labels(issue, expect, fail)
-        check_artifacts(args.repo, expect, fail)
+        check_artifacts(args.repo, expect, args.since, fail)
         check_prs(args.repo, expect, args.since, fail)
     except RuntimeError as exc:
         print(f"e2e-assert: {exc}", file=sys.stderr)
