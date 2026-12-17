@@ -55,9 +55,12 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
+      checks: read
     steps:
       - name: Check out spectacles (fixtures + scripts)
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Resolve inputs and gate
         id: gate
@@ -70,6 +73,7 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           IS_PR: ${{ github.event.issue.pull_request != null }}
           REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
           E2E_DISABLED: ${{ vars.SPECTACLES_E2E_DISABLED }}
           STAGING_REPO: ${{ vars.SPECTACLES_E2E_STAGING_REPO }}
         run: |
@@ -85,6 +89,20 @@ jobs:
 
           if [ -z "${STAGING_REPO:-}" ]; then
             stop "SPECTACLES_E2E_STAGING_REPO is unset; nothing to target."
+          fi
+
+          # The staging repo is mutated with a write/admin App token, so it
+          # must be owner/name, in this owner's account, and not this repo.
+          case "$STAGING_REPO" in
+            */*/*|/*|*/) stop "SPECTACLES_E2E_STAGING_REPO must be <owner>/<name>." ;;
+            */*) : ;;
+            *) stop "SPECTACLES_E2E_STAGING_REPO must be <owner>/<name>." ;;
+          esac
+          if [ "${STAGING_REPO%%/*}" != "$REPO_OWNER" ]; then
+            stop "SPECTACLES_E2E_STAGING_REPO is outside the $REPO_OWNER account."
+          fi
+          if [ "$STAGING_REPO" = "$REPO" ]; then
+            stop "SPECTACLES_E2E_STAGING_REPO must not be this repository."
           fi
 
           # Resolve the scenario and the spectacles ref under test.
@@ -124,6 +142,7 @@ jobs:
           emit spectacles_ref "$spectacles_ref"
           emit origin_issue "$origin_issue"
           emit staging_repo "$STAGING_REPO"
+          emit staging_name "${STAGING_REPO##*/}"
           echo "e2e-dispatch: scenario=$scenario ref=$spectacles_ref staging=$STAGING_REPO"
 
       - name: Layer-0 gate — require green checks on the PR head
@@ -135,10 +154,11 @@ jobs:
         run: |
           set -euo pipefail
           # The cheap Layer-0 checks (lint.yml jobs) must be green before the
-          # expensive Layer-1 E2E run provisions staging. A failing or pending
-          # required check fails fast here.
-          failing="$(gh api "repos/$REPO/commits/$SHA/check-runs" \
-            --jq '[.check_runs[] | select(.conclusion=="failure" or .conclusion=="cancelled" or .conclusion=="timed_out")] | length')"
+          # expensive Layer-1 E2E run provisions staging. A failing, cancelled
+          # or still-running check fails fast here.
+          failing="$(gh api "repos/$REPO/commits/$SHA/check-runs" --paginate \
+            --jq '.check_runs[] | select(.status!="completed" or .conclusion=="failure" or .conclusion=="cancelled" or .conclusion=="timed_out") | .name' \
+            | wc -l | tr -d ' ')"
           if [ "$failing" -gt 0 ]; then
             echo "e2e-dispatch: $failing Layer-0 check(s) not green on $SHA; refusing to run." >&2
             exit 1
@@ -156,7 +176,7 @@ jobs:
           # staging repo (provision, seed, poll). Names are bare repo names.
           repositories: |
             ${{ github.event.repository.name }}
-            ${{ steps.gate.outputs.staging_repo }}
+            ${{ steps.gate.outputs.staging_name }}
           permission-contents: write
           permission-issues: write
           permission-pull-requests: write
