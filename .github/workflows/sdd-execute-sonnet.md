@@ -15,6 +15,19 @@ permissions:
   contents: read
   issues: read
   pull-requests: read
+# Per-ITEM concurrency (norrietaylor/spectacles#308). gh-aw's default lock group
+# `gh-aw-${{ github.workflow }}` is shared across every same-tier execute run, so
+# GitHub cancels a previously-pending run when a new same-tier run queues — a
+# re-triggered task can be silently cancelled at its activation job by unrelated
+# activity on a sibling task. Key the group on the resolved item number so
+# distinct tasks never collide; fall back to run_id when the context is absent.
+concurrency:
+  group: "gh-aw-${{ github.workflow }}-${{ fromJSON(inputs.aw_context).item_number || github.run_id }}"
+# Wall-clock budget per run (gh-aw default is 20). Raised to 90 so the in-sandbox
+# cargo build/test pre-PR gate (step 6) plus a broad multi-file change fit in one
+# run before the agent job is killed; 60 proved too tight for the larger
+# multi-crate tasks (policy enforcement, hostname registry), which timed out.
+timeout-minutes: 90
 engine:
   id: claude
   model: claude-sonnet-4-6
@@ -133,9 +146,14 @@ safe-outputs:
     # push to the pyproject.toml the PR already touched, so exclude it here too
     # (issue #142). The Node manifest and npm/pnpm/yarn lockfiles are excluded
     # for the same reason as in create-pull-request (the host Node cleanup,
-    # issue #179, stages them). Other protected files keep gh-aw's default push
-    # policy.
+    # issue #179, stages them). Other protected files keep
+    # policy: fallback-to-issue, mirroring create-pull-request above, so a
+    # /revise that must touch a protected file the PR already changed pushes the
+    # branch and opens a review issue (ADR 0001 hand-off) rather than silently
+    # dropping the edit under gh-aw's unset-policy push default (CodeRabbit,
+    # PR #319).
     protected-files:
+      policy: fallback-to-issue
       exclude:
         - pyproject.toml
         - package.json
@@ -564,9 +582,19 @@ consumer's own CI plus the all-checks auto-revise loop backstop whatever a
 mistaken run lets through. Humans author and review the script.
 
 For a **Rust** consumer this is at minimum `cargo fmt --all -- --check`,
-`cargo build`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`;
-the `network.allowed` block above admits `index.crates.io` and
-`static.crates.io` so cargo can resolve and fetch dependencies in-sandbox.
+`cargo build --locked`, `cargo clippy --locked --all-targets -- -D warnings`,
+and `cargo test --locked`; the `network.allowed` block above admits
+`index.crates.io` and `static.crates.io` so cargo can resolve and fetch
+dependencies in-sandbox. Pass `--locked` so the gate fails on a stale
+`Cargo.lock` exactly as the consumer's CI does — without it cargo silently
+rewrites the lock in-memory and the drift surfaces only as a `--locked` exit
+101 on consumer CI after the PR is already open (issue #318). When this task
+changed any `Cargo.toml` — a dependency add/bump or a `workspace = true`
+promotion — regenerate the lock (`cargo generate-lockfile`, or a non-`--locked`
+`cargo build` to update it) and **commit the updated `Cargo.lock`** in the PR,
+mirroring the Node per-root frozen-lockfile rule below: a manifest edit
+invalidates its lock entry, so a PR that edits `Cargo.toml` without the matching
+`Cargo.lock` change fails the consumer's `--locked` build.
 
 For a **Node** consumer, detect the package manager from the lockfile present
 (`pnpm-lock.yaml` → pnpm, `yarn.lock` → yarn, `package-lock.json` /
@@ -652,6 +680,72 @@ evidence-rigor standard. The task keeps its `sdd:in-progress` label; `needs-huma
 from re-selection until a human clears it (situation 4 above). Shipping
 unverified code that fails the consumer's first CI run is never acceptable.
 
+**Merged-change revert guard (issue #287).** A regenerated or symbol-rewritten
+file can silently revert a hunk that landed on `origin/main` after this branch
+diverged: the file is rewritten from a stale base, the merged change is dropped,
+and the bug that change fixed is reintroduced under a clean-looking diff. The
+consumer's CI need not catch it — a reverted hunk can stay green — so it reaches
+review as a plausible change. Diff against `origin/main`, not only the branch
+base. Before opening **or** updating the pull request, run:
+
+```bash
+# Establish full-enough history to find the divergence point, then compare
+# every path this PR touches against the base branch. DEFAULT_BRANCH is
+# exported by the workflow; fall back to main when it is unset.
+target_branch="${DEFAULT_BRANCH:-main}"
+target_ref="origin/${target_branch}"
+git fetch --no-tags --unshallow origin "+refs/heads/${target_branch}:refs/remotes/${target_ref}" 2>/dev/null \
+  || git fetch --no-tags --deepen=500 origin "+refs/heads/${target_branch}:refs/remotes/${target_ref}" 2>/dev/null \
+  || git fetch --no-tags origin "+refs/heads/${target_branch}:refs/remotes/${target_ref}"
+base="$(git merge-base HEAD "$target_ref" 2>/dev/null || true)"
+if [ -z "$base" ]; then
+  # Fail closed: history could not be deepened to the divergence point, so the
+  # guard cannot rule out a silent revert. Blocking, not a pass.
+  echo "revert-guard: INCONCLUSIVE: no merge-base with ${target_ref}; failing closed"
+elif git merge-base --is-ancestor "$target_ref" HEAD; then
+  echo "revert-guard: branch already contains ${target_ref}; clean"
+else
+  # Branch is behind the base branch. A path you touched that ${target_ref}
+  # ALSO advanced since the divergence point is a silent-revert candidate: your
+  # rewrite was based on a tree that predates the base branch's version. Parse
+  # null-separated so paths with whitespace survive, and check deleted paths
+  # too -- dropping a file the base branch advanced is itself a revert.
+  stale=()
+  while IFS= read -r -d '' f; do
+    [ -n "$f" ] || continue
+    if ! git diff --quiet "$base" "$target_ref" -- "$f"; then stale+=("$f"); fi
+  done < <(
+    {
+      git diff -z --name-only "$base" HEAD
+      git diff -z --name-only HEAD
+      git diff -z --name-only --cached
+    } | sort -zu
+  )
+  if [ "${#stale[@]}" -gt 0 ]; then
+    printf 'revert-guard: REVERT-RISK:\n'
+    printf '  %s\n' "${stale[@]}"
+  else
+    echo "revert-guard: clean"
+  fi
+fi
+```
+
+When the guard reports `REVERT-RISK`, the branch is rewriting files that the
+base branch has independently advanced — opening the PR as-is would revert
+merged work. Do **not** open or update the pull request. Rebase the branch onto
+the base branch (`git rebase "origin/${DEFAULT_BRANCH:-main}"`) so the merged
+hunks are present, re-apply the task's change on top, then re-run the full
+Pre-PR CI gate and this guard until it reports `clean`. If the rebase conflicts
+in a way you cannot resolve within the task's file scope, hand off: apply
+`needs-human` to the task sub-issue — or, on the fast-path `/approve` flow, to
+the tracking issue — and post exactly one comment naming each `REVERT-RISK`
+file, the base-branch commit it would revert, and the conflict, per the imported
+evidence-rigor standard. An `INCONCLUSIVE` verdict (history could not be deepened
+to the merge-base) is **blocking, not a pass**: the guard could not rule out a
+silent revert, so do not open or update the PR — deepen history further and
+re-run, or hand off with `needs-human` if the divergence point still cannot be
+found.
+
 When the implementation is complete and every proof artifact passes, open
 exactly one pull request via the `create-pull-request` safe-output. The pull
 request is not a draft. Its title is `<type>(<scope>): <task title>`, where
@@ -720,7 +814,15 @@ pull request's **existing branch** with the `push-to-pull-request-branch`
 safe-output. Before that push, rerun the same discovered Pre-PR CI gate against
 the updated tree and require it green, with the identical hard-failure handling
 — the gate guards every PR open **and** update, so an update path must not push
-an unverified tree. Do not emit `create-pull-request` on this path: that safe-output
+an unverified tree. Re-run the merged-change revert guard from step 6 here
+too: the `/revise` path checks the pull request head out from a base that may
+trail the base branch, the most common silent-revert case (issue #287). On this
+already-open-PR path, resolve a `REVERT-RISK` or `INCONCLUSIVE` verdict with a
+non-rewriting merge of the base branch into the PR branch
+(`git merge "origin/${DEFAULT_BRANCH:-main}"`), never a rebase — the suite never
+force-pushes an open PR branch; hand off with `needs-human` if the merge
+conflict cannot be resolved within the task's file scope. Do not
+emit `create-pull-request` on this path: that safe-output
 always opens a fresh branch and a fresh pull request, which would leave two
 pull requests racing to close the same task. `create-pull-request` belongs to
 step 6, the initial implementation pull request, alone. The pull request

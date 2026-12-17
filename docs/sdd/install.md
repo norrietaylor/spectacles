@@ -20,7 +20,9 @@ values the operator supplies.
 - A clone of the spectacles repository, from which `scripts/quick-setup.sh`
   runs.
 - The operator infrastructure described under "Required configuration" below:
-  a GitHub App, a reachable Distillery MCP endpoint, and the engine token.
+  a GitHub App and the engine token. A reachable Distillery MCP endpoint is
+  optional — without it the agents run with retrieval disabled (issue
+  [#285](https://github.com/norrietaylor/spectacles/issues/285)).
 
 ## Install command
 
@@ -56,9 +58,9 @@ install aborts.
 
 `--suite sdd` installs, onto the target repository:
 
-- the nine thin wrappers — the eight `sdd-*` agents (`sdd-spec`,
+- the ten thin wrappers — the nine `sdd-*` agents (`sdd-spec`,
   `sdd-triage`, `sdd-dispatch`, the three `sdd-execute` model-tier
-  variants, `sdd-validate`, `sdd-review`) and `distillery-sync`. Each
+  variants, `sdd-validate`, `sdd-review`, `sdd-derive`) and `distillery-sync`. Each
   wrapper calls a reusable workflow hosted in the spectacles repository;
   no `.lock.yml` is copied onto the consumer (see `workflows/README.md`
   and ADR 0004);
@@ -131,12 +133,12 @@ run time from repository (or organization) variables and secrets.
 Set with `gh variable set <NAME> --repo <owner>/<name> --body <value>`.
 
 The table lists every repository (or organization) variable the suite reads.
-The first four are required for the agents to run; the rest are optional
-toggles with the defaults shown.
+`DISTILLERY_PROJECT` and `APP_ID` are required for the agents to run; the rest
+are optional toggles with the defaults shown.
 
 | Variable | Default when unset | Set by | Purpose |
 |---|---|---|---|
-| `DISTILLERY_MCP_URL` | — (required) | installer (from its environment) | The Distillery HTTP MCP endpoint the agents query for retrieval and memory. |
+| `DISTILLERY_MCP_URL` | non-routable placeholder (Distillery disabled) | installer (from its environment) | The Distillery HTTP MCP endpoint the agents query for retrieval and memory. When unset the installer writes a non-routable placeholder so the MCP gateway still starts and the agents degrade gracefully — the retrieval pass is skipped (issue [#285](https://github.com/norrietaylor/spectacles/issues/285)). Set a real endpoint to enable Distillery. |
 | `DISTILLERY_PROJECT` | — (required) | installer (target repo name) | The Distillery project slug for this repository. All queries are scoped to it so a shared store cannot surface unrelated content. |
 | `DISTILLERY_DOC_GLOBS` | unset (built-in defaults) | operator (optional) | Comma/newline-separated globs that replace `distillery-sync`'s default document set — the SDD artifacts (`docs/specs/**`, `decisions/**`) plus common project docs (`README*`, `docs/**`, `ARCHITECTURE.md`, per-crate `README.md` files in a Cargo workspace). Set it when documentation lives outside those roots (PR [#248](https://github.com/norrietaylor/spectacles/pull/248)). Blank entries are ignored; unset keeps the defaults. |
 | `SERENA_LANGUAGE_SERVERS` | Serena text-level fallback | installer (auto-detect) | The Serena language server set for this repository's stack. The installer auto-detects and sets this when the stack is recognised; set it by hand otherwise, or leave it unset to run Serena in text-level fallback. |
@@ -185,10 +187,18 @@ The agents write through a configurable GitHub App, not a personal access
 token and not a hardcoded bot. Provision it once:
 
 1. Create a GitHub App with these repository permissions: `contents: write`,
-   `discussions: write`, `issues: write`, and `pull-requests: write`. The
-   agents' `safe-outputs` mint an installation token scoped to exactly this
-   set; a narrower grant fails the mint with "the permissions requested are
-   not granted to this installation."
+   `discussions: write`, `issues: write`, `pull-requests: write`,
+   `administration: read`, and `actions: write`. The agents' `safe-outputs`
+   mint an installation token scoped to a subset of these
+   (`contents`/`discussions`/`issues`/`pull-requests: write` plus
+   `administration: read`); a mint that requests a permission the installation
+   lacks fails with "the permissions requested are not granted to this
+   installation." `administration: read` lets the agents read repository
+   settings (branch protection, default branch) before writing. `actions:
+   write` is required by the fast-path (`/agile`/`/fastpath` → `/approve`):
+   merging the spec PR dispatches the single-PR implementation via
+   `workflow_dispatch`, which needs that scope. (The full cascade path posts
+   `/execute` comments instead and does not require it — ADR 0014.)
 2. Install the App on the target repository. When the App's permissions
    change later, the installation must approve the update before the next run
    can mint a token.
@@ -323,8 +333,8 @@ The contract:
 
 ## Workflows installed
 
-`--suite sdd` writes fifteen workflow files to the consumer's
-`.github/workflows/`. Nine are agent wrappers; six are utility workflows.
+`--suite sdd` writes seventeen workflow files to the consumer's
+`.github/workflows/`. Ten are agent wrappers; seven are utility workflows.
 None carries a `.lock.yml` — every wrapper calls a hosted reusable workflow by
 pinned ref (ADR 0004).
 
@@ -338,6 +348,7 @@ pinned ref (ADR 0004).
 | `sdd-execute-opus` | `workflow_dispatch`, `issue_comment`, `issues`, `pull_request` | High-complexity tier. |
 | `sdd-validate` | `pull_request`, `issues` | Posts advisory findings at each phase boundary. |
 | `sdd-review` | `pull_request` | Posts code-review comments on the implementation PR. |
+| `sdd-derive` | `pull_request` (`opened`, `synchronize`), `issue_comment` | On `/derive-spec`: authors a spec retrospectively from an unspecced PR and opens a `spec/<slug>` docs PR with a Gap Analysis; the deterministic route/offer jobs size-gate an unspecced PR and post one offer (ADR 0027). |
 | `distillery-sync` | `push` (merged `docs/specs/**`, `decisions/**`), `schedule` (daily), `workflow_dispatch` | Ingests specs, architecture records, ADRs, issues, and PRs into the Distillery store, keyed deterministically by file path so re-runs update in place. Writes `supersedes`/`citation` provenance relations. The first run against an empty store backfills pre-existing docs. The only Distillery writer. |
 | `sdd-pr-sanitize` | `pull_request` | Neutralizes a stray issue-closing keyword in a spec/architecture PR body and adds `Closes #<sub-issue>` (ADR 0005, ADR 0006). |
 | `sdd-triage-dedupe-tasks` | `issues` | Closes a duplicate phase-C task sub-issue (ADR 0008). |
@@ -345,6 +356,7 @@ pinned ref (ADR 0004).
 | `sdd-monitor` | `workflow_run`, `pull_request`, `schedule` (`*/10`) | Backstop that nudges an armed-but-idle `sdd:dispatched` tracker with `/dispatch`, and nudges then escalates a CodeRabbit review stall on an open `sdd/` PR (issue #257). Disabled unless `SDD_MONITOR=1` (see `sdd-monitor.md`). |
 | `sdd-spike-actuator` | `issues` (`opened`, `labeled`) | Deterministic actuator for the spike wave: posts `/execute` on a `kind:spike` sub-issue under a triage tracking issue so `sdd-execute` runs the spike (issue #229). |
 | `sdd-spike-reentry` | `issues` (`closed`, `unlabeled`) | Deterministic re-entry: when a `kind:spike` child closes (or its `needs-human` is cleared) and zero open spikes remain, re-enters `sdd-triage` phase B (issue #229). |
+| `sdd-status` | `issues`, `issue_comment`, `pull_request`, `workflow_run` | Deterministic self-updating status surface: maintains one sentinel status comment per tracking issue and answers `/status`. Default-on; opt out with `SDD_STATUS=0` (ADR 0023, issue #254). |
 
 ## Labels installed
 
@@ -449,11 +461,11 @@ Run these after the installer PR is merged (default mode), or right after the
 install in `--direct` mode. Before running a feature through the pipeline,
 confirm the install resolved its dependencies:
 
-1. **Workflows present.** Confirm the nine wrappers — the eight `sdd-*`
-   wrappers (including `sdd-dispatch.yml`) and `distillery-sync.yml` — and
+1. **Workflows present.** Confirm the ten wrappers — the nine `sdd-*`
+   wrappers (including `sdd-dispatch.yml` and `sdd-derive.yml`) and `distillery-sync.yml` — and
    the `sdd-pr-sanitize.yml`, `sdd-triage-dedupe-tasks.yml`,
    `sdd-triage-promote-ready.yml`, `sdd-monitor.yml`, `sdd-spike-actuator.yml`,
-   and `sdd-spike-reentry.yml` utility workflows
+   `sdd-spike-reentry.yml`, and `sdd-status.yml` utility workflows
    appear under `.github/workflows/` on the target repository. The
    `.lock.yml` reusable workflows are hosted in the spectacles repository
    and are not copied onto the consumer.

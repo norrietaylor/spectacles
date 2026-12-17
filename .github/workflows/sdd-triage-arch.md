@@ -18,6 +18,12 @@ on:
         type: string
         required: false
         default: ''
+  # roles: all — this agent is activated by an upstream agent's output (the
+  # App-authored sdd:triage label, the merged architecture PR, the /approve
+  # comment), not only by humans. The default roles gate (admin/maintainer/
+  # write) cancels a bot-triggered run at pre_activation; the wrapper's
+  # sdd-route-triage job is the real actor gate. See ADR 0004.
+  roles: all
 permissions:
   contents: read
   issues: read
@@ -27,8 +33,8 @@ engine: claude
 # API call). Per-phase scoping (issue #271 item A) is the structural cure that
 # keeps per-call context small; this cap stays as the coarse backstop against a
 # pathological loop. Biased low: a truncated arch run is recoverable (resume
-# re-triggers), a rail-death is not. copilot does not support per-turn max-turns,
-# so the invocation cap is the available lever.
+# re-triggers), a rail-death is not. The claude engine exposes no per-turn
+# max-turns control here, so the invocation cap is the available lever.
 max-runs: 25
 # Agent-firewall egress allow-list. `defaults` is gh-aw's baseline host set;
 # `*.run.app` lets the agent export OTLP spans to the observability collector on

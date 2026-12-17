@@ -4,7 +4,7 @@
 # run `cargo fmt`/`clippy`/`update` to self-verify; the safe-output patch carries
 # rustfmt-dirty, clippy-dirty code and a stale Cargo.lock. Any consumer CI that
 # runs `cargo fetch --locked`, `fmt --check`, or `clippy -D warnings` rejects the
-# PR (first seen on gominimal/minspec-test#20, #26). These post-steps run on the
+# PR (first seen during a consumer pilot run, PRs #20 and #26). These post-steps run on the
 # host runner (outside the firewall sandbox, per gh-aw's post-steps contract),
 # detect a Rust edit (*.rs or Cargo.toml) in the agent's patch, install the Rust
 # toolchain (with rustfmt + clippy components) on the host, then in a single
@@ -94,6 +94,27 @@ post-steps:
     with:
       toolchain: stable
       components: rustfmt, clippy
+  - name: Install protobuf-compiler (host)
+    # `cargo clippy` in the refresh step below compiles the workspace, which
+    # runs build scripts; crates using prost/tonic shell out to `protoc` at
+    # build time. The host runner has the Rust toolchain (above) but not
+    # protoc, so a manifest-adding task that pulls a protobuf crate fails the
+    # refresh with `Could not find protoc` (first seen on a consumer pilot run
+    # adding a WireGuard mesh dep). Install it best-effort, gated on the same
+    # Rust-edit detection. Non-Debian hosts (no apt) degrade to a warning so
+    # clippy fails loudly on the missing tool rather than this step erroring.
+    if: steps.cargo_detect.outputs.changed == 'true'
+    shell: bash
+    run: |
+      set -euo pipefail
+      if command -v protoc >/dev/null 2>&1; then
+        echo "protoc already present: $(protoc --version)"
+      elif command -v apt-get >/dev/null 2>&1; then
+        sudo apt-get update -qq && sudo apt-get install -y -qq protobuf-compiler
+        echo "Installed $(protoc --version)"
+      else
+        echo "::warning::apt-get unavailable; cannot auto-install protobuf-compiler. Crates using prost/tonic may fail the clippy refresh."
+      fi
   - name: Refresh Cargo.lock, format, and lint-fix the agent patch
     if: steps.cargo_detect.outputs.changed == 'true'
     shell: bash
