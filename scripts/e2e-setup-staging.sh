@@ -92,8 +92,12 @@ echo "e2e-setup-staging: clearing branch protection on $staging@$default_branch"
 if [ "$dry_run" -eq 1 ]; then
   echo "DRY-RUN: gh api -X DELETE repos/$staging/branches/$default_branch/protection"
 else
-  gh api -X DELETE "repos/$staging/branches/$default_branch/protection" >/dev/null 2>&1 \
-    || echo "e2e-setup-staging: no branch protection to clear (ok)"
+  if ! out="$(gh api -X DELETE "repos/$staging/branches/$default_branch/protection" 2>&1)"; then
+    case "$out" in
+      *"Branch not protected"*|*"HTTP 404"*) echo "e2e-setup-staging: no branch protection to clear (ok)" ;;
+      *) echo "error: could not clear branch protection on $staging@$default_branch: $out" >&2; exit 1 ;;
+    esac
+  fi
 fi
 
 # 3. Install the SDD suite (wrappers + labels + templates) onto the staging
@@ -107,19 +111,28 @@ run bash "$repo_root/scripts/quick-setup.sh" \
 echo "e2e-setup-staging: setting repository variables"
 run gh variable set SPECTACLES_E2E_STAGING_REPO --repo "$staging" --body "$staging"
 
-# 5. Secrets. Set only those present in the environment; warn on the rest.
+# 5. Secrets. Set those present in the environment. A missing required secret
+#    stops the script; a missing optional one only warns.
 set_secret() {
-  local name="$1" value="$2"
+  local name="$1" value="$2" required="$3"
   if [ -z "$value" ]; then
+    if [ "$required" = required ] && [ "$dry_run" -eq 0 ]; then
+      echo "error: $name is required in the environment" >&2
+      exit 1
+    fi
     echo "e2e-setup-staging: WARNING $name not in environment; set it manually"
     return
   fi
-  run gh secret set "$name" --repo "$staging" --body "$value"
+  if [ "$dry_run" -eq 1 ]; then
+    echo "DRY-RUN: gh secret set $name --repo $staging"
+  else
+    printf '%s' "$value" | gh secret set "$name" --repo "$staging"
+  fi
 }
 echo "e2e-setup-staging: setting secrets from the environment"
-set_secret APP_PRIVATE_KEY "${STAGING_APP_PRIVATE_KEY:-}"
-set_secret CLAUDE_CODE_OAUTH_TOKEN "${CLAUDE_CODE_OAUTH_TOKEN:-}"
-set_secret GH_AW_OTEL_ENDPOINT "${GH_AW_OTEL_ENDPOINT:-}"
+set_secret APP_PRIVATE_KEY "${STAGING_APP_PRIVATE_KEY:-}" required
+set_secret CLAUDE_CODE_OAUTH_TOKEN "${CLAUDE_CODE_OAUTH_TOKEN:-}" required
+set_secret GH_AW_OTEL_ENDPOINT "${GH_AW_OTEL_ENDPOINT:-}" optional
 
 cat <<EOF
 
